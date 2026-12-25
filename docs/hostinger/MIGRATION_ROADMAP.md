@@ -15,3 +15,9 @@ Keep Supabase migrations/pgTAP as reference specification until M2.12 acceptance
 ### M2.11E — Machine, People & Daily Counter parity
 
 Laravel operational-core schema, scoped APIs, timezone resolver, transactional counter service and audited corrections are implemented. Status: **PARITY_TESTED** (exact-SHA MySQL and reference CI green).
+
+## Operational status — 2026-12-25
+
+* **Inventory Component Replacement** — manager Production QA **7/7 PASS on 2026-12-25** (compatible-component mapping, Replace dropdown, per-location stock). Actual Production stock deduction is still to be observed during the first real replacement. Closed; not to be reopened.
+* **Deployment resilience v1** — metadata-based release retention (keep 5 successful incl. active), storage preflight, safe failed-partial recovery and a host deployment lock; see `docs/production/RELEASE_RETENTION.md`.
+* **Pending (unchanged):** superseded Python runtime cleanup; Phase 3.2 Production Acceptance; M2.20 Production Acceptance; J-code team feedback; J-7272 and J-7524 quarantine; M2.12F historical data decisions; M2.20D deferred audit events; other deferred V2+ milestones.

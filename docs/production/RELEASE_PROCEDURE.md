@@ -224,6 +224,9 @@ here should ever be "remembered" instead of run.
     10 - enough for a realistic rollback window (see ROLLBACK_RUNBOOK.md)
     while keeping `releases/` well clear of quota pressure.
 
+> **Superseded for routine use:** release retention, storage preflight, partial-release recovery and the host
+> deployment lock are now automated in the deploy workflow - see [RELEASE_RETENTION.md](RELEASE_RETENTION.md).
+
 ## NEVER
 
 - `cp -al` or hard-link a release directory from another one (step 6 - every
