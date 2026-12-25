@@ -1,0 +1,61 @@
+name: Release Retention Dry Run
+
+# Temporary, manual, READ-ONLY. Pipes release-maintenance.sh from the exact develop commit and runs only
+# dry-run / read commands (storage-preflight, retain WITHOUT --apply, classify, lock-status). Deletes nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "Exact 40-hex commit that contains scripts/deployment/release-maintenance.sh"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+env:
+  APP_ROOT: /home/u777904340/a3-production-app
+
+jobs:
+  dry-run:
+    name: Read-only retention dry run
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+          fetch-depth: 1
+          sparse-checkout: |
+            scripts/deployment
+
+      - name: Set up SSH (strict host key checking, key never printed)
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HOSTINGER_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Dry run (no deletion possible)
+        run: |
+          set -uo pipefail
+          S="ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p ${{ secrets.HOSTINGER_SSH_PORT }} ${{ secrets.HOSTINGER_SSH_USER }}@${{ secrets.HOSTINGER_SSH_HOST }} bash -s --"
+          M=scripts/deployment/release-maintenance.sh
+          echo "=== STORAGE PREFLIGHT"; $S storage-preflight "$APP_ROOT" < $M
+          echo "=== LOCK STATUS"; $S lock-status "$APP_ROOT" < $M
+          echo "=== RETENTION DRY RUN (keep 5)"; $S retain "$APP_ROOT" 5 < $M
+          echo "=== RELEASES (name, mtime, has state file)"
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "${{ secrets.HOSTINGER_SSH_PORT }}" \
+            "${{ secrets.HOSTINGER_SSH_USER }}@${{ secrets.HOSTINGER_SSH_HOST }}" \
+            "cd $APP_ROOT/releases && for d in *; do printf '%s %s state=%s\n' \"\$d\" \"\$(date -r \"\$d\" +%Y-%m-%dT%H:%M:%S 2>/dev/null)\" \"\$(test -f \"\$d/.a3-release-state\" && echo yes || echo no)\"; done; echo current=\$(basename \"\$(readlink -f $APP_ROOT/current)\")"
