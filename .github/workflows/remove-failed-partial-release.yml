@@ -1,0 +1,71 @@
+name: Remove Failed Partial Release
+
+# Temporary, manually triggered, guarded removal of EXACTLY ONE failed, inactive partial release
+# directory left by failed deploy run 51716115036. No wildcards, no other path. Every safety
+# condition must hold or the job stops without deleting anything.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+env:
+  APP_ROOT: /home/u777904340/a3-production-app
+  TARGET_SHA: 61a4b4cb6ac464ce77f2973b3b0e0e42b74a8e32
+
+jobs:
+  remove:
+    name: Guarded removal of one failed partial release
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Set up SSH (strict host key checking, key never printed)
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HOSTINGER_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Verify safety conditions, then remove the exact directory
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "${{ secrets.HOSTINGER_SSH_PORT }}" \
+            "${{ secrets.HOSTINGER_SSH_USER }}@${{ secrets.HOSTINGER_SSH_HOST }}" bash -s -- "${{ env.APP_ROOT }}" "${{ env.TARGET_SHA }}" <<'REMOTE'
+          set -euo pipefail
+          APP="$1"; SHA="$2"
+          fail() { echo "SAFETY_STOP: $1"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail "target is not a 40-hex SHA"
+          TARGET="$APP/releases/$SHA"
+          [ -e "$TARGET" ] || fail "target does not exist (nothing to remove)"
+          [ ! -L "$TARGET" ] || fail "target is a symlink"
+          [ -d "$TARGET" ] || fail "target is not a directory"
+          CANON="$(readlink -f "$TARGET")"; RELS="$(readlink -f "$APP/releases")"
+          [ "$CANON" = "$RELS/$SHA" ] || fail "canonical path mismatch: $CANON"
+          ACTIVE="$(readlink -f "$APP/current")"
+          [ "$ACTIVE" != "$CANON" ] || fail "target is the ACTIVE release"
+          # not referenced by any symlink at or directly under the app root, or inside releases/
+          while IFS= read -r l; do
+            [ "$(readlink -f "$l" 2>/dev/null)" != "$CANON" ] || fail "referenced by symlink $l"
+          done < <(find "$APP" -maxdepth 2 -type l 2>/dev/null)
+          # not a completed release: activation never happened, so no activation/rollback marker may exist
+          [ ! -e "$APP/.current-tmp-$SHA" ] || fail "an activation temp symlink exists for this release"
+          # no deployment currently running on the host
+          if pgrep -af 'provision-official-python-runtime|composer install|sync-public-html|rollback-release' | grep -v pgrep | grep -q "$SHA"; then fail "a process references this release"; fi
+          echo "ACTIVE_RELEASE=$ACTIVE"
+          echo "REMOVING=$CANON files_before=$(find "$CANON" | wc -l)"
+          rm -rf -- "$CANON"
+          [ ! -e "$CANON" ] || fail "directory still exists after removal"
+          echo "REMOVED=$CANON"
+          echo "RELEASES_REMAINING=$(ls -1 "$RELS" | wc -l)"
+          echo "ACTIVE_STILL=$(readlink -f "$APP/current")"
+          REMOTE
