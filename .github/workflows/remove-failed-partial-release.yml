@@ -54,9 +54,9 @@ jobs:
           ACTIVE="$(readlink -f "$APP/current")"
           [ "$ACTIVE" != "$CANON" ] || fail "target is the ACTIVE release"
           # not referenced by any symlink at or directly under the app root, or inside releases/
-          while IFS= read -r l; do
+          for l in $(find "$APP" -maxdepth 2 -type l 2>/dev/null); do
             [ "$(readlink -f "$l" 2>/dev/null)" != "$CANON" ] || fail "referenced by symlink $l"
-          done < <(find "$APP" -maxdepth 2 -type l 2>/dev/null)
+          done
           # not a completed release: activation never happened, so no activation/rollback marker may exist
           [ ! -e "$APP/.current-tmp-$SHA" ] || fail "an activation temp symlink exists for this release"
           # no deployment currently running on the host
