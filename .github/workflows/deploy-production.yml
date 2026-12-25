@@ -170,6 +170,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
+    env:
+      LOCK_OWNER: run-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       # Downloaded outside the git workspace on purpose: actions/checkout@v4
       # below runs with its default clean: true (git clean -ffdx) before
@@ -220,6 +222,22 @@ jobs:
             echo "SSH_USER=${{ secrets.HOSTINGER_SSH_USER }}"
           } >> "$GITHUB_ENV"
 
+      # Deployment resilience: release-maintenance.sh is piped over SSH from this runner's checkout of
+      # the exact release SHA (never relies on the live release already containing it). Every
+      # command below is documented in scripts/deployment/release-maintenance.sh and
+      # docs/production/RELEASE_RETENTION.md.
+      - name: Storage preflight (fails only on a verified filesystem limit; account quota reported honestly)
+        run: |
+          set -euo pipefail
+          echo "TARGET_SHA=${{ inputs.commit_sha }}" >> "$RUNNER_TEMP/deploy-summary.env"
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- storage-preflight "${{ env.APP_ROOT }}" < scripts/deployment/release-maintenance.sh | tee -a "$RUNNER_TEMP/deploy-summary.env"
+
+      - name: Acquire host deployment lock (release creation, activation, recovery and retention)
+        id: lock
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- lock-acquire "${{ env.APP_ROOT }}" "$LOCK_OWNER" < scripts/deployment/release-maintenance.sh | tee -a "$RUNNER_TEMP/deploy-summary.env"
+
       - name: Create destination directory (scp cannot mkdir -p)
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
@@ -253,6 +271,14 @@ jobs:
       # (validate-input's CI-green gate enforces exactly that); it is not a
       # distinct SHA carved out for testing, and re-running it against the
       # same SHA after a first success is expected to fail here, by design.
+      # Only a release that the deployment metadata proves is a FAILED partial attempt for this exact
+      # SHA is removed. Active, rollback, successful, symlinked, unknown or unowned directories stay
+      # fail-closed (the next step then refuses to overwrite them).
+      - name: Recover verified failed partial release for this SHA (fail-closed otherwise)
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- recover-partial "${{ env.APP_ROOT }}" "${{ inputs.commit_sha }}" "$LOCK_OWNER" < scripts/deployment/release-maintenance.sh | tee -a "$RUNNER_TEMP/deploy-summary.env"
+
       - name: Create fresh release directory from exact-SHA archive
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- \
@@ -267,6 +293,16 @@ jobs:
           rm -rf "$APP_ROOT/.incoming-$SHA"
           REMOTE
 
+      - name: Record deployment attempt metadata (in_progress, rollback target)
+        run: |
+          set -euo pipefail
+          prev="$(ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "basename \"\$(readlink -f '${{ env.APP_ROOT }}/current')\"")"
+          args=("run_id=${{ github.run_id }}" "run_attempt=${{ github.run_attempt }}")
+          if [[ "$prev" =~ ^[0-9a-f]{40}$ ]]; then args+=("previous_sha=$prev"); fi
+          echo "PREVIOUS_SHA=${prev}" >> "$RUNNER_TEMP/deploy-summary.env"
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- state-write "${{ env.APP_ROOT }}" "${{ inputs.commit_sha }}" in_progress "${args[@]}" < scripts/deployment/release-maintenance.sh | tee -a "$RUNNER_TEMP/deploy-summary.env"
+
       - name: Composer install (release backend)
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
@@ -280,6 +316,7 @@ jobs:
       # an unsupported future runtime revision fails this gate rather than
       # silently installing something unverified.
       - name: Official-extraction Python runtime provisioning gate (7a)
+        id: python_gate_7a
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- \
             "${{ env.APP_ROOT }}" "${{ inputs.commit_sha }}" <<'REMOTE'
@@ -330,6 +367,7 @@ jobs:
       # extraction and writes nothing; it only asserts the configured
       # interpreter/library versions are exactly the pinned ones.
       - name: Official-extraction runtime preflight gate (8a)
+        id: python_gate_8a
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- \
             "${{ env.APP_ROOT }}" "${{ inputs.commit_sha }}" <<'REMOTE'
@@ -432,6 +470,83 @@ jobs:
 
           version_body="$(curl -fsS "$domain/api/v1/version")"
           echo "$version_body" | grep -q "${{ inputs.commit_sha }}" || { echo "::error::deployed version does not report exact SHA ${{ inputs.commit_sha }}: $version_body"; exit 1; }
+
+      # Success metadata is written ONLY here: every gate above passed, activation succeeded, health is OK,
+      # the database is reachable and the version endpoint reports the exact target SHA.
+      - name: Record release success (only after health + exact-SHA verification)
+        id: record_success
+        run: |
+          set -euo pipefail
+          domain="https://${{ env.PROD_DOMAIN }}"
+          health="$(curl -fsS "$domain/api/v1/health")"
+          echo "$health" | grep -q '"status":"ok"' || { echo "::error::health is not ok"; exit 1; }
+          echo "$health" | grep -q '"database":"reachable"' || { echo "::error::database not reachable"; exit 1; }
+          curl -fsS "$domain/api/v1/version" | grep -q "\"git_sha\":\"${{ inputs.commit_sha }}\"" || { echo "::error::version does not report the exact target SHA"; exit 1; }
+          echo "HEALTH_STATUS=OK" >> "$RUNNER_TEMP/deploy-summary.env"
+          echo "ACTIVE_SHA=${{ inputs.commit_sha }}" >> "$RUNNER_TEMP/deploy-summary.env"
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- mark-success "${{ env.APP_ROOT }}" "${{ inputs.commit_sha }}" < scripts/deployment/release-maintenance.sh | tee -a "$RUNNER_TEMP/deploy-summary.env"
+
+      # Retention runs only after a verified healthy deployment, under the deployment lock. A cleanup
+      # problem NEVER fails or rolls back a healthy release: it is reported as a warning and as a
+      # separate RETENTION_STATUS.
+      - name: Release retention (keep 5 successful incl. active; protected and unknown releases preserved)
+        id: retention
+        run: |
+          set -uo pipefail
+          domain="https://${{ env.PROD_DOMAIN }}"
+          if ! curl -fsS "$domain/api/v1/health" | grep -q '"status":"ok"' \
+             || ! curl -fsS "$domain/api/v1/version" | grep -q "\"git_sha\":\"${{ inputs.commit_sha }}\""; then
+            echo "::warning::Release retention SKIPPED: health or exact-SHA verification did not pass"
+            echo "RETENTION_STATUS=SKIPPED_VERIFICATION_FAILED" >> "$RUNNER_TEMP/deploy-summary.env"
+            exit 0
+          fi
+          out="$(ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- retain "${{ env.APP_ROOT }}" 5 --apply --verified-sha "${{ inputs.commit_sha }}" --lock-owner "$LOCK_OWNER" < scripts/deployment/release-maintenance.sh 2>&1)"
+          rc=$?
+          echo "$out"
+          echo "$out" | grep -E '^[A-Z_]+=' >> "$RUNNER_TEMP/deploy-summary.env"
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::Release retention did not complete cleanly (exit $rc); the deployment itself succeeded and was not rolled back. Review the log above."
+            echo "RETENTION_STATUS=FAILED_EXIT_$rc" >> "$RUNNER_TEMP/deploy-summary.env"
+          fi
+          exit 0
+
+      - name: Mark an unfinished attempt as failed (never the active release)
+        if: failure()
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          test -f ~/.ssh/deploy_key || exit 0
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- mark-failed "${{ env.APP_ROOT }}" "${{ inputs.commit_sha }}" "run_id=${{ github.run_id }}" < scripts/deployment/release-maintenance.sh || true
+
+      - name: Release host deployment lock
+        if: always() && steps.lock.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" bash -s -- lock-release "${{ env.APP_ROOT }}" "$LOCK_OWNER" < scripts/deployment/release-maintenance.sh || echo "::warning::could not release the host deployment lock; check <app_root>/.deploy.lock"
+
+      - name: Deployment summary
+        if: always()
+        run: |
+          f="$RUNNER_TEMP/deploy-summary.env"; touch "$f"
+          val() { grep -E "^$1=" "$f" | tail -n 1 | cut -d= -f2- || true; }
+          show() { v="$(val "$1")"; echo "$1=${v:-NOT_RUN}"; }
+          {
+            echo '### Production deployment summary'
+            echo '```'
+            show TARGET_SHA; show PREVIOUS_SHA; show ACTIVE_SHA
+            echo "DEPLOYMENT_STATUS=${{ job.status }}"
+            show HEALTH_STATUS
+            echo "PYTHON_RUNTIME_STATUS=7a:${{ steps.python_gate_7a.outcome }} 8a:${{ steps.python_gate_8a.outcome }}"
+            show STORAGE_PREFLIGHT; show ACCOUNT_QUOTA_STATUS
+            echo "FILESYSTEM_FREE_SPACE_MB=$(val STORAGE_FS_FREE_MB)"
+            show RELEASE_COUNT_BEFORE
+            show PARTIAL_RELEASE_RECOVERY
+            show RETENTION_POLICY; show PROTECTED_RELEASE_COUNT; show RELEASES_REMOVED; show RELEASE_COUNT_AFTER
+            show ESTIMATED_FILES_RECOVERED; show ESTIMATED_STORAGE_RECOVERED_MB; show RETENTION_STATUS
+            show UNKNOWN_LEGACY_COUNT
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report
         if: always()
