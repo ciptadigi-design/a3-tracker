@@ -5,7 +5,7 @@ import { useAuth } from '../auth/useAuth.js'
 import { createDraftKey } from '../drafts/draftKeys.js'
 import { usePersistentDraft } from '../drafts/usePersistentDraft.js'
 import { learningDefault, removalConditions, replacementReasons } from './componentReplacement.js'
-import { eligibleCompatibleInventoryItems, resolveReplacementInventorySource } from './lifecycleActions.js'
+import { eligibleCompatibleInventoryItems, replacementInventoryStatus, resolveReplacementInventorySource } from './lifecycleActions.js'
 import { formatCounterInput, normalizeCounterInput, resolveReplacementPic } from './replacementForm.js'
 import { inventoryItemLabel } from '../inventory/inventoryItemPresentation.js'
 import { counterOperatorsForBranch } from '../operationalPeople/eligibility.js'
@@ -36,7 +36,7 @@ const validDraft = (value) => value
   && (value.inventoryQuantity == null || typeof value.inventoryQuantity === 'string')
   && (value.externalInventoryReason == null || typeof value.externalInventoryReason === 'string')
 
-export function ReplaceComponentDialog({ account, branch, machine, lifecycle, operationalPeople, inventoryItems, inventoryLocations, inventoryBalances, compatibilities = [], onClose, onReplace }) {
+export function ReplaceComponentDialog({ account, branch, machine, lifecycle, operationalPeople, inventoryItems, inventoryLocations, inventoryBalances, compatibilities = [], canManageInventory = false, onManageInventory, onClose, onReplace }) {
   const { user } = useAuth()
   const timezone = machine.timezone || branch?.timezone || account.default_timezone || 'UTC'
   const initialValue = useMemo(() => ({
@@ -67,6 +67,7 @@ export function ReplaceComponentDialog({ account, branch, machine, lifecycle, op
   const availableQuantity = selectedInventoryItem && selectedInventoryLocation
     ? Number(inventoryBalances.find((balance) => balance.inventory_item_id === selectedInventoryItem.id && balance.location_id === selectedInventoryLocation.id)?.quantity ?? 0)
     : null
+  const inventoryStatus = replacementInventoryStatus({ eligibleItems, selectedItem: selectedInventoryItem, selectedLocationId: value.inventoryLocationId ?? '', locations: inventoryLocations, balances: inventoryBalances })
   const inventoryQuantity = Number(value.inventoryQuantity ?? '1')
   const afterQuantity = availableQuantity == null || !Number.isFinite(inventoryQuantity) ? null : availableQuantity - inventoryQuantity
 
@@ -84,6 +85,7 @@ export function ReplaceComponentDialog({ account, branch, machine, lifecycle, op
     if (!performerName) return setError('Manual PIC name is required.')
     if (value.reason === 'other' && !value.notes.trim()) return setError('Notes are required when the replacement reason is Other.')
     if (inventorySource === 'inventory') {
+      if (inventoryStatus.kind === 'missing_mapping') return setError('No compatible inventory item configured.')
       if (!selectedInventoryItem) return setError('Choose an Inventory Item linked to this component.')
       if (!selectedInventoryLocation) return setError('Choose the physical stock location.')
       if (!Number.isFinite(inventoryQuantity) || inventoryQuantity <= 0 || Math.round(inventoryQuantity * 10_000) !== inventoryQuantity * 10_000) return setError('Quantity used must be positive with at most four decimal places.')
@@ -138,10 +140,12 @@ export function ReplaceComponentDialog({ account, branch, machine, lifecycle, op
           </div>
           {inventorySource === 'inventory' && <>
             <div className="form-grid replacement-inventory-fields">
-              <label className="form-field"><span>Inventory Item *</span><select value={value.inventoryItemId ?? ''} onChange={(event) => updateDraft((current) => ({ ...current, inventoryItemId: event.target.value, inventoryLocationId: '' }))}><option value="">Select matching item</option>{eligibleItems.map((item) => <option key={item.id} value={item.id}>{inventoryItemLabel(item)}</option>)}</select><small>{eligibleItems.length ? `Compatible with ${lifecycle.component_name}.` : 'No compatible Inventory Item is configured for this component.'}</small></label>
+              <label className="form-field"><span>Inventory Item *</span><select value={value.inventoryItemId ?? ''} onChange={(event) => updateDraft((current) => ({ ...current, inventoryItemId: event.target.value, inventoryLocationId: '' }))}><option value="">Select matching item</option>{eligibleItems.map((item) => <option key={item.id} value={item.id}>{inventoryItemLabel(item)}</option>)}</select><small>{inventoryStatus.kind === 'missing_mapping' ? <>No compatible inventory item configured.{canManageInventory && onManageInventory && <> <button type="button" className="link-button" onClick={onManageInventory}>Map items in Inventory</button></>}</> : inventoryStatus.kind === 'no_stock' && !selectedInventoryItem ? 'Insufficient stock.' : `Compatible with ${lifecycle.component_name}.`}</small></label>
               <label className="form-field"><span>Stock Location *</span><select value={value.inventoryLocationId ?? ''} onChange={(event) => change('inventoryLocationId', event.target.value)}><option value="">Select physical location</option>{inventoryLocations.map((location) => { const stock = selectedInventoryItem ? Number(inventoryBalances.find((balance) => balance.inventory_item_id === selectedInventoryItem.id && balance.location_id === location.id)?.quantity ?? 0) : 0; return <option key={location.id} value={location.id}>{location.name} · {number(stock)} {selectedInventoryItem?.unit ?? ''}</option> })}</select></label>
               <label className="form-field replacement-quantity-field"><span>Quantity Used *</span><input type="number" min="0.0001" step="0.0001" value={value.inventoryQuantity ?? '1'} onChange={(event) => change('inventoryQuantity', event.target.value)} /><small>{selectedInventoryItem?.unit ?? 'Select an item first'}</small></label>
             </div>
+            {selectedInventoryItem && selectedInventoryLocation && inventoryStatus.kind === 'stock_elsewhere' && <small className="field-hint" role="status">Insufficient stock at {selectedInventoryLocation.name}. Available at {inventoryStatus.elsewhere.map((row) => `${row.location.name} (${number(row.quantity)} ${selectedInventoryItem.unit})`).join(', ')}.</small>}
+            {selectedInventoryItem && selectedInventoryLocation && inventoryStatus.kind === 'no_stock' && <small className="field-hint" role="status">Insufficient stock.</small>}
             {selectedInventoryItem && selectedInventoryLocation && <div className="replacement-stock-preview"><div><span>Available</span><strong>{number(availableQuantity)} {selectedInventoryItem.unit}</strong></div><div><span>Quantity used</span><strong>{Number.isFinite(inventoryQuantity) ? number(inventoryQuantity) : '—'} {selectedInventoryItem.unit}</strong></div><div className={afterQuantity < 0 ? 'stock-preview-negative' : ''}><span>After stock</span><strong>{afterQuantity == null ? '—' : number(afterQuantity)} {selectedInventoryItem.unit}</strong></div></div>}
           </>}
           {inventorySource === 'external_untracked' && <><div className="replacement-external-warning"><AlertTriangle size={17} /><span>This replacement is not using tracked Inventory. Stock will not decrease and acquisition cost may remain unknown.</span></div><label className="form-field"><span>External reason *</span><textarea rows="2" value={value.externalInventoryReason ?? ''} onChange={(event) => change('externalInventoryReason', event.target.value)} placeholder="Explain where this component came from" required /></label></>}

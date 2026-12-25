@@ -16,6 +16,7 @@ use App\Services\AccountAccessResolver;
 use App\Services\BranchAccessResolver;
 use App\Services\EffectiveCapabilityResolver;
 use App\Services\GovernanceAudit;
+use App\Services\InventoryComponentCompatibilityService;
 use App\Services\InventoryLedgerService;
 use App\Services\MachineAccessResolver;
 use App\Services\MovementSummaryBuilder;
@@ -213,13 +214,20 @@ class InventoryController extends Controller
 
     public function saveItem(Request $r, ?string $id = null)
     {
-        $d = $r->validate(['account_id' => 'required|uuid', 'component_id' => 'nullable|uuid', 'sku' => 'nullable|string|max:80', 'name' => 'required|string|max:160', 'category' => 'nullable|string|max:80', 'unit' => 'required|string|max:20', 'minimum_stock' => 'nullable|numeric', 'is_active' => 'boolean']);
+        $d = $r->validate(['account_id' => 'required|uuid', 'component_id' => 'nullable|uuid', 'sku' => 'nullable|string|max:80', 'name' => 'required|string|max:160', 'category' => 'nullable|string|max:80', 'unit' => 'required|string|max:20', 'minimum_stock' => 'nullable|numeric', 'is_active' => 'boolean', 'compatible_component_ids' => 'sometimes|array', 'compatible_component_ids.*' => 'uuid']);
+        $compatibleIds = $d['compatible_component_ids'] ?? null;
+        unset($d['compatible_component_ids']);
         $a = Account::findOrFail($d['account_id']);
         abort_unless(app(AccountAccessResolver::class)->canManageOperational($r->user(), $a), 403);
         $i = $id ? InventoryItem::where('account_id', $a->id)->findOrFail($id) : new InventoryItem(['account_id' => $a->id]);
         ScopedReference::activeGlobalOrOwned(ComponentCatalog::class, $d['component_id'] ?? null, $a->id, 'component_id');
-        $i->fill($d);
-        $i->save();
+        DB::transaction(function () use ($i, $d, $compatibleIds) {
+            $i->fill($d);
+            $i->save();
+            if ($compatibleIds !== null) {
+                app(InventoryComponentCompatibilityService::class)->sync($i, $compatibleIds);
+            }
+        });
 
         return response()->json(['data' => $i->load('component')]);
     }

@@ -27,10 +27,10 @@ export function DialogFrame({ icon, kicker, title, description, titleId, busy, o
   </BlockingDialog>
 }
 
-export function InventoryItemDialog({ account, item, components, initialComponentId = '', draftEntityId, onClose, onSave }) {
+export function InventoryItemDialog({ account, item, components, compatibilities = [], initialComponentId = '', draftEntityId, onClose, onSave }) {
   const { user } = useAuth()
   const initialComponent = components.find((component) => component.id === initialComponentId)
-  const initial = { sku: item?.sku ?? '', name: item?.name ?? initialComponent?.name ?? '', componentId: item?.component_id ?? initialComponentId, category: item?.category ?? '', unit: item?.unit ?? '', minimumStock: item?.minimum_stock ?? '', notes: item?.notes ?? '', isActive: item?.is_active ?? true }
+  const initial = { sku: item?.sku ?? '', name: item?.name ?? initialComponent?.name ?? '', componentId: item?.component_id ?? initialComponentId, compatibleComponentIds: item ? compatibilities.filter((row) => row.inventory_item_id === item.id).map((row) => row.component_id) : (initialComponentId ? [initialComponentId] : []), category: item?.category ?? '', unit: item?.unit ?? '', minimumStock: item?.minimum_stock ?? '', notes: item?.notes ?? '', isActive: item?.is_active ?? true }
   const draftKey = createDraftKey({ userId: user.id, accountId: account.id, feature: 'inventory-item', entityId: item?.id ?? draftEntityId ?? 'new' })
   const draft = usePersistentDraft({ draftKey, initialValue: initial, validate: (value) => value && typeof value.sku === 'string' && typeof value.name === 'string' && typeof value.isActive === 'boolean' })
   const [error, setError] = useState(null); const [busy, setBusy] = useState(false)
@@ -40,10 +40,12 @@ export function InventoryItemDialog({ account, item, components, initialComponen
     draft.updateDraft((current) => {
       const previousComponent = components.find((candidate) => candidate.id === current.componentId)
       const mayDefaultName = !current.name.trim() || current.name === previousComponent?.name
-      return { ...current, componentId, name: mayDefaultName ? component?.name ?? '' : current.name }
+      const compatible = current.compatibleComponentIds ?? []
+      return { ...current, componentId, name: mayDefaultName ? component?.name ?? '' : current.name, compatibleComponentIds: componentId && !compatible.includes(componentId) ? [...compatible, componentId] : compatible }
     })
     setError(null)
   }
+  const toggleCompatible = (componentId) => draft.updateDraft((current) => { const set = new Set(current.compatibleComponentIds ?? []); set.has(componentId) ? set.delete(componentId) : set.add(componentId); return { ...current, compatibleComponentIds: [...set] } })
   async function submit(event) {
     event.preventDefault(); const value = draft.value
     if (!value.name.trim()) return setError('Inventory item name is required.')
@@ -57,6 +59,7 @@ export function InventoryItemDialog({ account, item, components, initialComponen
   return <DialogFrame icon={Boxes} kicker="Inventory master" title={`${item ? 'Edit' : 'Add'} inventory item`} description="Defines what is stocked. Quantity remains exclusively ledger-derived." titleId="inventory-item-title" busy={busy} onClose={onClose}>
     <form className="machine-form" onSubmit={submit} noValidate><div className="machine-form-body"><div className="form-grid">
       <label className="form-field form-field-wide"><span>Component <small>Optional for non-machine stock</small></span><select value={draft.value.componentId} onChange={(event) => changeComponent(event.target.value)} data-dialog-initial-focus><option value="">No component link</option>{components.map((component) => <option key={component.id} value={component.id}>{component.name} · {component.code}</option>)}</select><small className="field-hint">Uses the active Component Catalog; this SKU remains a separate inventory record.</small></label>
+      <fieldset className="form-field form-field-wide inventory-compat-field"><legend>Compatible components <small>Used by Replace to pick this item</small></legend><div className="inventory-compat-list" style={{ maxHeight: 160, overflowY: 'auto' }}>{components.map((component) => <label key={component.id} className="inventory-compat-option"><input type="checkbox" checked={(draft.value.compatibleComponentIds ?? []).includes(component.id)} onChange={() => toggleCompatible(component.id)} /><span>{component.name} · {component.code}</span></label>)}</div><small className="field-hint">Only checked components can consume this item. Stock and history are unchanged.</small></fieldset>
       <label className="form-field"><span>SKU <small>Optional</small></span><input value={draft.value.sku} onChange={(event) => change('sku', event.target.value)} autoComplete="off" /><small className="field-hint">Optional internal/vendor stock code.</small></label>
       <label className="form-field"><span>Display Name <b className="required-mark">*</b></span><input value={draft.value.name} onChange={(event) => change('name', event.target.value)} autoComplete="off" /></label>
       <label className="form-field"><span>Category <small>Optional</small></span><input value={draft.value.category} onChange={(event) => change('category', event.target.value)} autoComplete="off" /></label>

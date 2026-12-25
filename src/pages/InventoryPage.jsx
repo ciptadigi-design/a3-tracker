@@ -222,7 +222,7 @@ export function InventoryPage({ navigate }) {
       </>}</div>
     </section>
     {!loading && canManage && workflow.type === 'item:create' && <InventoryItemDialog account={account} components={data.components} onClose={closeWorkflow} onSave={saveItem} />}
-    {!loading && canManage && workflow.type === 'item:edit' && workflowItem && <InventoryItemDialog account={account} item={workflowItem} components={data.components} onClose={closeWorkflow} onSave={saveItem} />}
+    {!loading && canManage && workflow.type === 'item:edit' && workflowItem && <InventoryItemDialog account={account} item={workflowItem} components={data.components} compatibilities={data.compatibilities ?? []} onClose={closeWorkflow} onSave={saveItem} />}
     {!loading && canManage && workflow.type === 'location:create' && <InventoryLocationDialog account={account} branch={branch} onClose={closeWorkflow} onSave={saveLocation} />}
     {!loading && canManage && workflow.type === 'location:edit' && workflowLocation && <InventoryLocationDialog account={account} branch={branch} location={workflowLocation} onClose={closeWorkflow} onSave={saveLocation} />}
     {!loading && ((movementKind === 'opening' && canManage) || (movementKind === 'adjustment' && canAdjust) || (movementKind === 'transfer' && canTransfer)) && workflowItem?.is_active && <InventoryMovementDialog kind={movementKind} account={account} branchId={branch.id} timezone={branchTimezone} item={workflowItem} items={activeItems} locations={activeLocations} people={data.people} balances={data.balances} onClose={closeWorkflow} onSubmit={submitMovement} />}

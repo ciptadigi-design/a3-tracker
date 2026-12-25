@@ -55,7 +55,7 @@ export function AppShell() {
   else if (getMachineIdFromPath(path)) page = <MachineDetailPage machineId={getMachineIdFromPath(path)} navigate={handleNavigate} />
   else if (path === '/daily') page = <DailyPage />
   else if (path === '/errors') page = <ErrorsPage navigate={handleNavigate} />
-  else if (path === '/components') page = <ComponentsPage />
+  else if (path === '/components') page = <ComponentsPage navigate={handleNavigate} />
   else if (path === '/inventory') page = <InventoryPage navigate={handleNavigate} />
   else if (path === '/machine-cost') page = <MachineCostPage />
   else if (path === '/reports') page = <ReportsPage />

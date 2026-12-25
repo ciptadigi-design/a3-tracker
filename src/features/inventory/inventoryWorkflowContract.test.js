@@ -79,3 +79,11 @@ test('Purchase and Receive Goods remain separate stock semantics', () => {
   assert.match(inventoryPage, /createInventoryPurchase/)
   assert.match(inventoryPage, /receiveInventoryPurchase/)
 })
+
+test('inventory item dialog saves compatible components via the existing item endpoint', async () => {
+  const { readFileSync } = await import('node:fs')
+  const dialog = readFileSync(new URL('./InventoryDialogs.jsx', import.meta.url), 'utf8')
+  const service = readFileSync(new URL('../../services/laravel/inventory.js', import.meta.url), 'utf8')
+  assert.match(dialog, /compatibleComponentIds/)
+  assert.match(service, /compatible_component_ids/)
+})
