@@ -68,6 +68,19 @@ jobs:
           for p in /opt/alt/python311/bin/python3 /opt/alt/python311/bin/python3.11 /opt/alt/python311/bin/python /usr/bin/python3; do describe "$p"; done
           sec "OTHER /opt/alt PYTHON INSTALLS"
           ls -d /opt/alt/python* 2>&1
+          sec "VENV PROBE (throwaway dir created and removed by this step)"
+          PROBE="$(mktemp -d "$HOME/.a3-venv-probe.XXXXXX")"
+          trap 'rm -rf -- "$PROBE"' EXIT
+          for mode in symlinks copies; do
+            flag=""; [ "$mode" = copies ] && flag="--copies"
+            echo "-- mode=$mode"
+            /opt/alt/python311/bin/python3 -m venv $flag "$PROBE/$mode" 2>&1 | tail -3
+            b="$PROBE/$mode/bin/python"
+            ls -l "$b" 2>&1
+            [ -f "$b" ] && echo "regular_file=yes" || echo "regular_file=no"
+            [ -x "$b" ] && echo "executable=yes" || echo "executable=no"
+            "$b" -I -c 'import sys; print("exec_ok", sys.version.split()[0])' 2>&1 | head -2
+          done
           sec "PARTIAL RELEASE"
           P="$APP/releases/61a4b4cb6ac464ce77f2973b3b0e0e42b74a8e32"
           ls -ld "$P" 2>&1; echo "canonical=$(readlink -f "$P" 2>&1)"; echo "files=$(find "$P" 2>/dev/null | wc -l)"
