@@ -1,0 +1,80 @@
+name: Inspect Python Runtime
+
+# Temporary, manually triggered, READ-ONLY inspection of the Hostinger Python runtime used by the
+# official-extraction gate (7a). Reuses the deploy workflow's `production` environment secrets. Creates
+# nothing, deletes nothing, never deploys or migrates. Prints only paths, types, versions and counts.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+env:
+  APP_ROOT: /home/u777904340/a3-production-app
+
+jobs:
+  inspect:
+    name: Read-only python runtime inspection
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Set up SSH (strict host key checking, key never printed)
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.HOSTINGER_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.HOSTINGER_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Inspect (read-only)
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -p "${{ secrets.HOSTINGER_SSH_PORT }}" \
+            "${{ secrets.HOSTINGER_SSH_USER }}@${{ secrets.HOSTINGER_SSH_HOST }}" bash -s -- "${{ env.APP_ROOT }}" <<'REMOTE'
+          set -u
+          APP="$1"
+          sec() { echo; echo "=== $1"; }
+          describe() {
+            p="$1"; echo "-- $p"
+            ls -ld -- "$p" 2>&1
+            echo "canonical=$(readlink -f -- "$p" 2>&1)"
+            [ -e "$p" ] && echo "exists=yes" || echo "exists=no"
+            [ -f "$p" ] && echo "regular_file(follows symlink)=yes" || echo "regular_file(follows symlink)=no"
+            [ -L "$p" ] && echo "symlink=yes -> $(readlink -- "$p")" || echo "symlink=no"
+            [ -x "$p" ] && echo "executable=yes" || echo "executable=no"
+            stat -c 'owner=%U group=%G mode=%a type=%F' -- "$p" 2>&1
+            "$p" --version 2>&1 | head -1
+          }
+          sec "ACTIVE RELEASE"
+          ls -ld "$APP/current"; echo "ACTIVE=$(readlink -f "$APP/current")"
+          sec "RUNTIME DIRECTORIES"
+          ls -la "$APP/runtimes/official-knowledge" 2>&1
+          for r in "$APP"/runtimes/official-knowledge/*; do
+            [ -e "$r" ] || [ -L "$r" ] || continue
+            echo "runtime=$r"; ls -la "$r" "$r/bin" 2>&1 | head -30
+            for b in python python3 python3.11; do describe "$r/bin/$b"; done
+            [ -f "$r/pyvenv.cfg" ] && sed -E 's/^(home|executable|command) *=/\1=/' "$r/pyvenv.cfg"
+          done
+          sec "CANDIDATE SYSTEM PYTHONS"
+          for p in /opt/alt/python311/bin/python3 /opt/alt/python311/bin/python3.11 /opt/alt/python311/bin/python /usr/bin/python3; do describe "$p"; done
+          sec "OTHER /opt/alt PYTHON INSTALLS"
+          ls -d /opt/alt/python* 2>&1
+          sec "PARTIAL RELEASE"
+          P="$APP/releases/61a4b4cb6ac464ce77f2973b3b0e0e42b74a8e32"
+          ls -ld "$P" 2>&1; echo "canonical=$(readlink -f "$P" 2>&1)"; echo "files=$(find "$P" 2>/dev/null | wc -l)"
+          ls -la "$P" 2>&1 | head -20
+          sec "RELEASE COUNT"
+          echo "releases=$(ls -1 "$APP/releases" | wc -l)"
+          echo "account_files=$(find "$HOME" -xdev 2>/dev/null | wc -l)"
+          sec "RUNNING DEPLOYS ON HOST"
+          pgrep -af 'deploy|provision|composer' 2>/dev/null | grep -v pgrep | head -5 || true
+          REMOTE
