@@ -31,23 +31,37 @@ grep -Eq '^cryptography==50\.0\.1[[:space:]]*\\$' "$requirements" || { echo "OFF
 }
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -e "$runtime_root" ]; then
+superseded=""
+if [ -e "$runtime_root" ] || [ -L "$runtime_root" ]; then
   [ -d "$runtime_root" ] && [ ! -L "$runtime_root" ] || { echo "OFFICIAL_PYTHON_PROVISION_FAIL: existing runtime is not a real directory" >&2; exit 1; }
-  "$script_dir/verify-official-python-runtime.sh" "$runtime_root/bin/python"
-  echo "OFFICIAL_PYTHON_RUNTIME_ALREADY_PROVISIONED=$runtime_root"
-  exit 0
+  if "$script_dir/verify-official-python-runtime.sh" "$runtime_root/bin/python"; then
+    echo "OFFICIAL_PYTHON_RUNTIME_ALREADY_PROVISIONED=$runtime_root"
+    exit 0
+  fi
+  # The existing runtime failed the unchanged verification (e.g. a symlink-based venv whose
+  # links the host now refuses to follow). Never delete it: move it aside, provision a fresh
+  # verified runtime at the same path, and restore it if the replacement cannot be verified.
+  superseded="$runtime_root.superseded-$(date -u +%Y%m%dT%H%M%SZ)"
+  echo "OFFICIAL_PYTHON_RUNTIME_REPLACING=$runtime_root (existing runtime failed verification; moved aside to $superseded)" >&2
+  mv "$runtime_root" "$superseded"
 fi
 
 parent="$(dirname "$runtime_root")"
 mkdir -p "$parent"
 temporary="$(mktemp -d "$parent/.${runtime_identity}.tmp.XXXXXX")"
-cleanup() { [ -n "${temporary:-}" ] && [ -d "$temporary" ] && rm -rf "$temporary"; }
+cleanup() {
+  [ -n "${temporary:-}" ] && [ -d "$temporary" ] && rm -rf "$temporary"
+  if [ -n "${superseded:-}" ] && [ ! -e "$runtime_root" ] && [ -d "$superseded" ]; then mv "$superseded" "$runtime_root"; fi
+}
 trap cleanup EXIT
 
-"$base_python" -m venv "$temporary"
+# --copies: the host refuses symlinks from user-owned venvs into the root-owned base Python, so
+# the private interpreter must be a regular file (also what verify-official-python-runtime.sh requires).
+"$base_python" -m venv --copies "$temporary"
 "$temporary/bin/python" -m pip install --disable-pip-version-check --require-hashes -r "$requirements"
 "$script_dir/verify-official-python-runtime.sh" "$temporary/bin/python"
 mv "$temporary" "$runtime_root"
 temporary=""
+superseded=""
 
 echo "OFFICIAL_PYTHON_RUNTIME_PROVISIONED=$runtime_root"
