@@ -305,3 +305,14 @@ test('mark-success records success only for the active release and keeps the rol
   assert.equal(run(['state-get', root, S(96), 'previous_sha']).out.trim(), S(2))
   assert.equal(run(['state-get', root, S(96), 'run_id']).out.trim(), '77')
 })
+
+test('legacy-evidence classification may set the real completion time; the override is refused otherwise', () => {
+  const root = app(); release(root, S(97)); release(root, S(98))
+  assert.notEqual(run(['state-write', root, S(97), 'success', 'completed_epoch=5']).status, 0)
+  assert.notEqual(run(['state-write', root, S(97), 'success', 'source=legacy-evidence', 'completed_epoch=abc']).status, 0)
+  assert.equal(run(['state-write', root, S(97), 'success', 'source=legacy-evidence', 'evidence=run:39410308156', 'completed_epoch=1760957294']).status, 0)
+  assert.equal(run(['classify', root, S(97)]).out.trim(), 'success')
+  assert.equal(run(['state-get', root, S(97), 'completed_epoch']).out.trim(), '1760957294')
+  assert.equal(run(['state-get', root, S(97), 'evidence']).out.trim(), 'run:39410308156')
+  assert.equal(run(['classify', root, S(98)]).out.trim(), 'unknown')
+})

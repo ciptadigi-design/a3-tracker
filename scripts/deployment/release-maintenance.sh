@@ -97,7 +97,7 @@ dir_kb() { du -sk "$1" 2>/dev/null | cut -f1; }
 lock_owner_ok() { [ -f "$lock_dir/owner" ] && [ "$(cat "$lock_dir/owner" 2>/dev/null)" = "$1" ]; }
 
 write_state() { # write_state <sha> <state> [key=value ...]
-  local sha="${1:-}" st="${2:-}" f created extra kv key val tmp
+  local sha="${1:-}" st="${2:-}" f created extra kv key val tmp override=""
   sha_ok "$sha" || die "STATE_FAIL: not a 40-hex sha"
   case "$st" in in_progress|success|failed) ;; *) die "STATE_FAIL: invalid state '$st'" ;; esac
   [ -d "$releases_root/$sha" ] && [ ! -L "$releases_root/$sha" ] || die "STATE_FAIL: release directory missing: $sha"
@@ -108,9 +108,17 @@ write_state() { # write_state <sha> <state> [key=value ...]
   for kv in "$@"; do
     key="${kv%%=*}"; val="${kv#*=}"
     [[ "$key" =~ ^[a-z_]+$ ]] && value_ok "$val" || die "STATE_FAIL: invalid key/value"
-    case "$key" in state|target_sha|created_at|updated_at|completed_epoch) die "STATE_FAIL: reserved key $key" ;; esac
+    if [ "$key" = completed_epoch ]; then
+      [[ "$val" =~ ^[0-9]+$ ]] || die "STATE_FAIL: completed_epoch must be numeric"
+      override="$val"; continue
+    fi
+    case "$key" in state|target_sha|created_at|updated_at) die "STATE_FAIL: reserved key $key" ;; esac
     extra="$extra$key=$val"$'\n'
   done
+  # completed_epoch may only be supplied for evidence-based legacy classification (real run time).
+  if [ -n "$override" ]; then
+    case "$extra" in *"source=legacy-evidence"*) ;; *) die "STATE_FAIL: completed_epoch override requires source=legacy-evidence" ;; esac
+  fi
   # Preserve attempt identity / rollback target recorded earlier unless explicitly overridden.
   for key in previous_sha run_id run_attempt source; do
     case "$extra" in *"$key="*) continue ;; esac
@@ -123,7 +131,7 @@ write_state() { # write_state <sha> <state> [key=value ...]
     echo "target_sha=$sha"
     echo "created_at=$created"
     echo "updated_at=$(now_iso)"
-    [ "$st" = in_progress ] || echo "completed_epoch=$(date +%s)"
+    [ "$st" = in_progress ] || echo "completed_epoch=${override:-$(date +%s)}"
     printf '%s' "$extra"
   } > "$tmp"
   mv -f "$tmp" "$f"
