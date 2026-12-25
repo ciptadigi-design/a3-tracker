@@ -104,4 +104,27 @@ class InventoryItemMappingWorkflowTest extends TestCase
         $this->assertSame((string) $f['m']->id, $rows[0]['component_id']);
         $this->assertSame((string) $f['legacy']->id, $rows[0]['inventory_item_id']);
     }
+
+    // Selecting one component never creates/keeps another; mapping changes stock, movements and ids not at all.
+    public function test_mapping_one_component_does_not_map_another_and_leaves_stock_untouched(): void
+    {
+        $f = $this->fixture();
+        $y = ComponentCatalog::create(['account_id' => $f['account']->id, 'code' => 'TONER_Y', 'name' => 'Toner Y', 'is_active' => true]);
+        $movements = InventoryMovement::count();
+
+        $this->save($f, ['compatible_component_ids' => [$f['m']->id]])->assertOk();
+        $this->assertSame([(string) $f['m']->id], InventoryComponentCompatibility::where('is_active', true)->pluck('component_id')->all());
+        $this->assertFalse(InventoryComponentCompatibility::where('component_id', $y->id)->exists());
+
+        // reopening (workspace payload) returns exactly the saved ids
+        $branch = Branch::where('account_id', $f['account']->id)->first();
+        $ids = collect($this->actingAs($f['owner'])->getJson("/api/v1/accounts/{$f['account']->id}/branches/{$branch->id}/inventory")->assertOk()->json('data.compatibilities'))->pluck('component_id')->all();
+        $this->assertSame([(string) $f['m']->id], $ids);
+
+        // switching to Yellow only deactivates Magenta; the item, its stock and movements are untouched
+        $this->save($f, ['compatible_component_ids' => [$y->id]])->assertOk();
+        $this->assertSame([(string) $y->id], InventoryComponentCompatibility::where('is_active', true)->pluck('component_id')->all());
+        $this->assertSame($movements, InventoryMovement::count());
+        $this->assertSame(1.0, app(InventoryLedgerService::class)->balance($f['legacy']->id, $f['loc']->id));
+    }
 }

@@ -36,7 +36,7 @@ const validDraft = (value) => value
   && (value.inventoryQuantity == null || typeof value.inventoryQuantity === 'string')
   && (value.externalInventoryReason == null || typeof value.externalInventoryReason === 'string')
 
-export function ReplaceComponentDialog({ account, branch, machine, lifecycle, operationalPeople, inventoryItems, inventoryLocations, inventoryBalances, compatibilities = [], canManageInventory = false, onManageInventory, onClose, onReplace }) {
+export function ReplaceComponentDialog({ account, branch, machine, lifecycle, operationalPeople, inventoryItems, inventoryLocations, inventoryBalances, compatibilities = [], canManageInventory = false, inventoryRefreshing = false, onManageInventory, onClose, onReplace }) {
   const { user } = useAuth()
   const timezone = machine.timezone || branch?.timezone || account.default_timezone || 'UTC'
   const initialValue = useMemo(() => ({
@@ -75,23 +75,29 @@ export function ReplaceComponentDialog({ account, branch, machine, lifecycle, op
   function changeCounter(next) { const normalized = normalizeCounterInput(next); if (normalized != null) change('physicalCounter', normalized) }
   function changeReason(reason) { updateDraft((current) => ({ ...current, reason, includeLearning: learningDefault(reason) })); setError(null) }
 
+  const validationError = (() => {
+    if (!Number.isFinite(replacementCounter)) return 'Enter a valid physical counter.'
+    if (replacementCounter < Number(lifecycle.latest_effective_counter)) return 'Replacement counter cannot be lower than the latest effective counter. Correct Daily Counter first if needed.'
+    if (!value.replacedAt) return 'Replacement date and time are required.'
+    if (pic.stale) return 'The previously selected PIC is no longer active or available. Choose another PIC.'
+    if (pic.mode === 'unselected') return 'Choose an active PIC or select Manual PIC.'
+    if (!performerName) return 'Manual PIC name is required.'
+    if (value.reason === 'other' && !value.notes.trim()) return 'Notes are required when the replacement reason is Other.'
+    if (inventorySource === 'inventory') {
+      if (inventoryRefreshing) return 'Refreshing inventory…'
+      if (inventoryStatus.kind === 'missing_mapping') return 'No compatible inventory item configured.'
+      if (!selectedInventoryItem) return 'Choose an Inventory Item linked to this component.'
+      if (!selectedInventoryLocation) return 'Choose the physical stock location.'
+      if (!Number.isFinite(inventoryQuantity) || inventoryQuantity <= 0 || Math.round(inventoryQuantity * 10_000) !== inventoryQuantity * 10_000) return 'Quantity used must be positive with at most four decimal places.'
+      if (availableQuantity < inventoryQuantity) return `Stock for ${selectedInventoryItem.name} at ${selectedInventoryLocation.name} is insufficient. Available: ${number(availableQuantity)} ${selectedInventoryItem.unit}.`
+    }
+    if (inventorySource === 'external_untracked' && !(value.externalInventoryReason ?? '').trim()) return 'External / Untracked reason is required.'
+    return null
+  })()
+
   async function submit(event) {
     event.preventDefault()
-    if (!Number.isFinite(replacementCounter)) return setError('Enter a valid physical counter.')
-    if (replacementCounter < Number(lifecycle.latest_effective_counter)) return setError('Replacement counter cannot be lower than the latest effective counter. Correct Daily Counter first if needed.')
-    if (!value.replacedAt) return setError('Replacement date and time are required.')
-    if (pic.stale) return setError('The previously selected PIC is no longer active or available. Choose another PIC.')
-    if (pic.mode === 'unselected') return setError('Choose an active PIC or select Manual PIC.')
-    if (!performerName) return setError('Manual PIC name is required.')
-    if (value.reason === 'other' && !value.notes.trim()) return setError('Notes are required when the replacement reason is Other.')
-    if (inventorySource === 'inventory') {
-      if (inventoryStatus.kind === 'missing_mapping') return setError('No compatible inventory item configured.')
-      if (!selectedInventoryItem) return setError('Choose an Inventory Item linked to this component.')
-      if (!selectedInventoryLocation) return setError('Choose the physical stock location.')
-      if (!Number.isFinite(inventoryQuantity) || inventoryQuantity <= 0 || Math.round(inventoryQuantity * 10_000) !== inventoryQuantity * 10_000) return setError('Quantity used must be positive with at most four decimal places.')
-      if (availableQuantity < inventoryQuantity) return setError(`Stock for ${selectedInventoryItem.name} at ${selectedInventoryLocation.name} is insufficient. Available: ${number(availableQuantity)} ${selectedInventoryItem.unit}.`)
-    }
-    if (inventorySource === 'external_untracked' && !(value.externalInventoryReason ?? '').trim()) return setError('External / Untracked reason is required.')
+    if (validationError) return setError(validationError)
     setSaving(true); setError(null)
     try {
       await onReplace({
@@ -141,7 +147,7 @@ export function ReplaceComponentDialog({ account, branch, machine, lifecycle, op
           {inventorySource === 'inventory' && <>
             <div className="form-grid replacement-inventory-fields">
               <label className="form-field"><span>Inventory Item *</span><select value={value.inventoryItemId ?? ''} onChange={(event) => updateDraft((current) => ({ ...current, inventoryItemId: event.target.value, inventoryLocationId: '' }))}><option value="">Select matching item</option>{eligibleItems.map((item) => <option key={item.id} value={item.id}>{inventoryItemLabel(item)}</option>)}</select><small>{inventoryStatus.kind === 'missing_mapping' ? <>No compatible inventory item configured.{canManageInventory && onManageInventory && <> <button type="button" className="link-button" onClick={onManageInventory}>Map items in Inventory</button></>}</> : inventoryStatus.kind === 'no_stock' && !selectedInventoryItem ? 'Insufficient stock.' : `Compatible with ${lifecycle.component_name}.`}</small></label>
-              <label className="form-field"><span>Stock Location *</span><select value={value.inventoryLocationId ?? ''} onChange={(event) => change('inventoryLocationId', event.target.value)}><option value="">Select physical location</option>{inventoryLocations.map((location) => { const stock = selectedInventoryItem ? Number(inventoryBalances.find((balance) => balance.inventory_item_id === selectedInventoryItem.id && balance.location_id === location.id)?.quantity ?? 0) : 0; return <option key={location.id} value={location.id}>{location.name} · {number(stock)} {selectedInventoryItem?.unit ?? ''}</option> })}</select></label>
+              <label className="form-field"><span>Stock Location *</span><select value={value.inventoryLocationId ?? ''} disabled={!selectedInventoryItem} onChange={(event) => change('inventoryLocationId', event.target.value)}><option value="">{selectedInventoryItem ? 'Select physical location' : 'Select inventory item first'}</option>{selectedInventoryItem && inventoryLocations.map((location) => { const stock = Number(inventoryBalances.find((balance) => balance.inventory_item_id === selectedInventoryItem.id && balance.location_id === location.id)?.quantity ?? 0); return <option key={location.id} value={location.id}>{location.name} · {inventoryRefreshing ? '…' : `${number(stock)} ${selectedInventoryItem.unit}`}</option> })}</select></label>
               <label className="form-field replacement-quantity-field"><span>Quantity Used *</span><input type="number" min="0.0001" step="0.0001" value={value.inventoryQuantity ?? '1'} onChange={(event) => change('inventoryQuantity', event.target.value)} /><small>{selectedInventoryItem?.unit ?? 'Select an item first'}</small></label>
             </div>
             {selectedInventoryItem && selectedInventoryLocation && inventoryStatus.kind === 'stock_elsewhere' && <small className="field-hint" role="status">Insufficient stock at {selectedInventoryLocation.name}. Available at {inventoryStatus.elsewhere.map((row) => `${row.location.name} (${number(row.quantity)} ${selectedInventoryItem.unit})`).join(', ')}.</small>}
@@ -154,8 +160,9 @@ export function ReplaceComponentDialog({ account, branch, machine, lifecycle, op
         <section className="replacement-form-section" aria-labelledby="replacement-notes-title"><header><span id="replacement-notes-title">Notes</span></header><label className="form-field"><span>Operational notes {value.reason === 'other' ? '*' : ''}</span><textarea rows="3" value={value.notes} onChange={(event) => change('notes', event.target.value)} placeholder="Replacement context or observed condition" /></label></section>
         {replacementCounter > Number(lifecycle.latest_effective_counter) && <div className="replacement-counter-notice">A Total Impressions reading of <strong>{number(replacementCounter)}</strong> will be recorded atomically with this replacement.</div>}
         {error && <div className="form-error" role="alert">{error}</div>}
+        {!error && validationError && <div className="replacement-blocker-hint" role="status">{validationError}</div>}
       </div>
-      <footer className="dialog-actions form-action-footer replacement-dialog-actions"><button className="draft-reset-button" type="button" onClick={reset} disabled={!hasDraft || saving} aria-label="Reset draft" title="Reset draft"><RotateCcw size={15} />Reset draft</button><button className="secondary-button" type="button" onClick={onClose} disabled={saving}>Cancel</button><button className="primary-button" disabled={saving}>{saving && <LoaderCircle className="spin" size={16} />}Confirm Replacement</button></footer>
+      <footer className="dialog-actions form-action-footer replacement-dialog-actions"><button className="draft-reset-button" type="button" onClick={reset} disabled={!hasDraft || saving} aria-label="Reset draft" title="Reset draft"><RotateCcw size={15} />Reset draft</button><button className="secondary-button" type="button" onClick={onClose} disabled={saving}>Cancel</button><button className="primary-button" disabled={saving || Boolean(validationError)} title={validationError ?? undefined}>{saving && <LoaderCircle className="spin" size={16} />}Confirm Replacement</button></footer>
     </form>
   </BlockingDialog>
 }

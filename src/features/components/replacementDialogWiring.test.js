@@ -25,3 +25,15 @@ test('eligible item filtering never falls back to item.component_id === lifecycl
 test('ComponentsPage passes the fetched compatibilities down to the Replace dialog', () => {
   assert.match(componentsPage, /compatibilities=\{scopedOperational\.compatibilities\}/)
 })
+
+test('replacement dialog gates Confirm on validation, uses a neutral location placeholder, and ComponentsPage refreshes inventory on open', async () => {
+  const fs = await import('node:fs')
+  const dialog = fs.readFileSync(new URL('./ReplaceComponentDialog.jsx', import.meta.url), 'utf8')
+  const page = fs.readFileSync(new URL('../../pages/ComponentsPage.jsx', import.meta.url), 'utf8')
+  assert.match(dialog, /disabled=\{saving \|\| Boolean\(validationError\)\}/)
+  assert.match(dialog, /Select inventory item first/)
+  assert.match(dialog, /disabled=\{!selectedInventoryItem\}/)
+  assert.match(dialog, /inventoryRefreshing/)
+  assert.match(page, /lifecycle-replace/)
+  assert.match(page, /setInventoryRefreshing\(true\)/)
+})

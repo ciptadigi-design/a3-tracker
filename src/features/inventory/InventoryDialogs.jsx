@@ -6,6 +6,7 @@ import { createDraftKey } from '../drafts/draftKeys.js'
 import { usePersistentDraft } from '../drafts/usePersistentDraft.js'
 import { describeInventoryConflict, isReferenceConflict } from '../../lib/api/apiClient.js'
 import { inventoryItemLabel } from './inventoryItemPresentation.js'
+import { ComponentCompatibilityPicker } from './ComponentCompatibilityPicker.jsx'
 import { localDateTimeInZone } from '../machineCost/sellingPriceModel.js'
 
 const units = [
@@ -45,7 +46,6 @@ export function InventoryItemDialog({ account, item, components, compatibilities
     })
     setError(null)
   }
-  const toggleCompatible = (componentId) => draft.updateDraft((current) => { const set = new Set(current.compatibleComponentIds ?? []); set.has(componentId) ? set.delete(componentId) : set.add(componentId); return { ...current, compatibleComponentIds: [...set] } })
   async function submit(event) {
     event.preventDefault(); const value = draft.value
     if (!value.name.trim()) return setError('Inventory item name is required.')
@@ -59,11 +59,11 @@ export function InventoryItemDialog({ account, item, components, compatibilities
   return <DialogFrame icon={Boxes} kicker="Inventory master" title={`${item ? 'Edit' : 'Add'} inventory item`} description="Defines what is stocked. Quantity remains exclusively ledger-derived." titleId="inventory-item-title" busy={busy} onClose={onClose}>
     <form className="machine-form" onSubmit={submit} noValidate><div className="machine-form-body"><div className="form-grid">
       <label className="form-field form-field-wide"><span>Component <small>Optional for non-machine stock</small></span><select value={draft.value.componentId} onChange={(event) => changeComponent(event.target.value)} data-dialog-initial-focus><option value="">No component link</option>{components.map((component) => <option key={component.id} value={component.id}>{component.name} · {component.code}</option>)}</select><small className="field-hint">Uses the active Component Catalog; this SKU remains a separate inventory record.</small></label>
-      <fieldset className="form-field form-field-wide inventory-compat-field"><legend>Compatible components <small>Used by Replace to pick this item</small></legend><div className="inventory-compat-list" style={{ maxHeight: 160, overflowY: 'auto' }}>{components.map((component) => <label key={component.id} className="inventory-compat-option"><input type="checkbox" checked={(draft.value.compatibleComponentIds ?? []).includes(component.id)} onChange={() => toggleCompatible(component.id)} /><span>{component.name} · {component.code}</span></label>)}</div><small className="field-hint">Only checked components can consume this item. Stock and history are unchanged.</small></fieldset>
       <label className="form-field"><span>SKU <small>Optional</small></span><input value={draft.value.sku} onChange={(event) => change('sku', event.target.value)} autoComplete="off" /><small className="field-hint">Optional internal/vendor stock code.</small></label>
       <label className="form-field"><span>Display Name <b className="required-mark">*</b></span><input value={draft.value.name} onChange={(event) => change('name', event.target.value)} autoComplete="off" /></label>
       <label className="form-field"><span>Category <small>Optional</small></span><input value={draft.value.category} onChange={(event) => change('category', event.target.value)} autoComplete="off" /></label>
       <label className="form-field"><span>Unit <b className="required-mark">*</b></span><select value={draft.value.unit} onChange={(event) => change('unit', event.target.value)}><option value="">Choose physical unit</option>{units.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+      <div className="form-field-wide"><ComponentCompatibilityPicker components={components} selectedIds={draft.value.compatibleComponentIds ?? []} onChange={(ids) => change('compatibleComponentIds', ids)} /></div>
       <label className="form-field"><span>Minimum stock <small>Optional</small></span><input type="number" min="0" step="0.0001" value={draft.value.minimumStock} onChange={(event) => change('minimumStock', event.target.value)} inputMode="decimal" /></label>
       <label className="form-field form-field-wide"><span>Notes <small>Optional</small></span><textarea rows="3" value={draft.value.notes} onChange={(event) => change('notes', event.target.value)} /></label>
       {item && <label className="master-active-toggle"><input type="checkbox" checked={draft.value.isActive} onChange={(event) => change('isActive', event.target.checked)} /><span><strong>Active</strong><small>Archive to preserve all referenced movement history.</small></span></label>}
